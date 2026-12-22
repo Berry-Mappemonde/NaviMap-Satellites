@@ -104,17 +104,22 @@ navimap-sat basemap aois/calvi.yaml --out work/calvi.html
 couches au fil de leur création vers un hub NaviMap Charts :
 
 ```bash
-navimap-sat demo --live-url http://localhost:5173 --live-delay 0.5
+navimap-sat demo --live-url http://127.0.0.1:5173 --live-delay 0.5
 navimap-sat process-l2w aois/calvi.yaml --l2w work/acolite/image_L2W.nc \
-  --live-url http://localhost:5173
+  --live-url http://127.0.0.1:5173
 ```
 
 L’URL peut aussi être définie une fois avec
-`NAVIMAP_LIVE_MAP_URL=http://localhost:5173`. Le client envoie des `POST` JSON
+`NAVIMAP_LIVE_MAP_URL=http://127.0.0.1:5173`. Le hub Charts durci exige un
+jeton local sur `POST /api/events` (`Authorization: Bearer …`). Même source
+que Charts : `NAVIMAP_LIVE_TOKEN`, `--live-token`, `--live-token-file`,
+`NAVIMAP_LIVE_TOKEN_FILE`, ou le fichier `client/.live-token` écrit par
+`npm run live` (dépôt Charts voisin). Le client envoie des `POST` JSON
 vers `/api/events` : statut, aperçu PNG NIR/vert/bleu, puis chaque GeoJSON dès
 son écriture. `--live-delay` (0 par défaut) espace les événements, surtout pour
-rendre la démo visible. Cette sortie est *best effort* : un hub absent ou en
-panne n’interrompt jamais le calcul ni l’écriture des fichiers.
+rendre la démo visible. Cette sortie est *best effort* : un hub absent, un
+jeton manquant ou une panne n’interrompt jamais le calcul ni l’écriture des
+fichiers.
 
 ## Trait de côte depuis le L2R déjà sur le Bureau
 

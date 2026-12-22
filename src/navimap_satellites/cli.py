@@ -24,6 +24,28 @@ def _add_live_options(parser: argparse.ArgumentParser) -> None:
         default=0.0,
         help="Pause en secondes entre événements live (utile pour demo)",
     )
+    parser.add_argument(
+        "--live-token",
+        default=None,
+        help="Jeton local du hub (défaut : NAVIMAP_LIVE_TOKEN ou client/.live-token)",
+    )
+    parser.add_argument(
+        "--live-token-file",
+        type=Path,
+        default=None,
+        help="Fichier du jeton Charts (défaut : NAVIMAP_LIVE_TOKEN_FILE)",
+    )
+
+
+def _make_live_publisher(args: argparse.Namespace):
+    from navimap_satellites.live import make_publisher
+
+    return make_publisher(
+        getattr(args, "live_url", None),
+        delay=getattr(args, "live_delay", 0.0),
+        token=getattr(args, "live_token", None),
+        token_file=getattr(args, "live_token_file", None),
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -310,7 +332,6 @@ def _cmd_acolite(args: argparse.Namespace) -> int:
 
 def _cmd_process_l2w(args: argparse.Namespace) -> int:
     from navimap_satellites.extract.l2w import L2WError, read_l2w
-    from navimap_satellites.live import make_publisher
     from navimap_satellites.process import vectorize_reflectance
 
     aoi = _load_aoi_or_fail(args.aoi)
@@ -319,10 +340,7 @@ def _cmd_process_l2w(args: argparse.Namespace) -> int:
     publisher = (
         args._live_publisher
         if hasattr(args, "_live_publisher")
-        else make_publisher(
-            getattr(args, "live_url", None),
-            delay=getattr(args, "live_delay", 0.0),
-        )
+        else _make_live_publisher(args)
     )
     print(NOT_FOR_NAVIGATION, file=sys.stderr)
     try:
@@ -362,12 +380,9 @@ def _cmd_process_l2w(args: argparse.Namespace) -> int:
 
 def _cmd_process(args: argparse.Namespace) -> int:
     """Enchaîne download → ACOLITE → GeoJSON, en sautant les étapes déjà fournies."""
-    from navimap_satellites.live import make_publisher, status_payload
+    from navimap_satellites.live import status_payload
 
-    publisher = make_publisher(
-        getattr(args, "live_url", None),
-        delay=getattr(args, "live_delay", 0.0),
-    )
+    publisher = _make_live_publisher(args)
     args._live_publisher = publisher
     if args.l2w:
         args.l2w = Path(args.l2w)
@@ -567,13 +582,9 @@ def _cmd_layers() -> int:
 
 def _cmd_demo(args: argparse.Namespace) -> int:
     from navimap_satellites.demo import run_demo
-    from navimap_satellites.live import make_publisher
 
     print(NOT_FOR_NAVIGATION, file=sys.stderr)
-    publisher = make_publisher(
-        getattr(args, "live_url", None),
-        delay=getattr(args, "live_delay", 0.0),
-    )
+    publisher = _make_live_publisher(args)
     paths = run_demo(args.out, publisher=publisher)
     for key, path in paths.items():
         print(f"{key}: {path}")

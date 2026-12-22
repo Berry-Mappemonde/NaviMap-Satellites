@@ -10,12 +10,15 @@ import time
 import urllib.request
 import zlib
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Any, Protocol
 
 import numpy as np
 
 PIPELINE = "satellites"
 LIVE_URL_ENV = "NAVIMAP_LIVE_MAP_URL"
+LIVE_TOKEN_ENV = "NAVIMAP_LIVE_TOKEN"
+LIVE_TOKEN_FILE_ENV = "NAVIMAP_LIVE_TOKEN_FILE"
 PNG_DATA_URL_PREFIX = "data:image/png;base64,"
 
 
@@ -35,12 +38,14 @@ class LivePublisher:
         *,
         delay: float = 0.0,
         timeout: float = 2.0,
+        token: str | None = None,
         opener: Callable[..., Any] | None = None,
         sleeper: Callable[[float], None] = time.sleep,
     ) -> None:
         self.url = f"{live_url.rstrip('/')}/api/events"
         self.delay = max(0.0, float(delay))
         self.timeout = timeout
+        self.token = token.strip() if isinstance(token, str) and token.strip() else None
         self._opener = opener
         self._sleeper = sleeper
         self._attempted = False
@@ -51,10 +56,13 @@ class LivePublisher:
             if self.delay and self._attempted:
                 self._sleeper(self.delay)
             body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            headers = {"Content-Type": "application/json"}
+            if self.token:
+                headers["Authorization"] = f"Bearer {self.token}"
             request = urllib.request.Request(
                 self.url,
                 data=body,
-                headers={"Content-Type": "application/json"},
+                headers=headers,
                 method="POST",
             )
             opener = self._opener or urllib.request.urlopen
@@ -67,16 +75,70 @@ class LivePublisher:
         return True
 
 
+def resolve_live_token(
+    token: str | None = None,
+    token_file: str | Path | None = None,
+) -> str | None:
+    """Jeton d'écriture du hub : CLI, NAVIMAP_LIVE_TOKEN, puis fichier Charts."""
+    if isinstance(token, str) and token.strip():
+        return token.strip()
+    env = os.environ.get(LIVE_TOKEN_ENV, "").strip()
+    if env:
+        return env
+    for path in _token_file_candidates(token_file):
+        try:
+            if not path.is_file():
+                continue
+            value = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if value:
+            return value
+    return None
+
+
+def _token_file_candidates(token_file: str | Path | None = None) -> list[Path]:
+    paths: list[Path] = []
+    if token_file is not None:
+        paths.append(Path(token_file))
+    extra = os.environ.get(LIVE_TOKEN_FILE_ENV, "").strip()
+    if extra:
+        paths.append(Path(extra))
+    cwd = Path.cwd()
+    home = Path.home()
+    repo = Path(__file__).resolve().parents[2]
+    chart_roots = [cwd, cwd / "client"]
+    for parent in (cwd, repo.parent, home):
+        for name in ("NaviMap-Charts", "navimap-charts"):
+            chart_roots.append(parent / name / "client")
+    paths.extend(root / ".live-token" for root in chart_roots)
+    seen: set[str] = set()
+    unique: list[Path] = []
+    for path in paths:
+        key = str(path)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(path)
+    return unique
+
+
 def make_publisher(
     live_url: str | None = None,
     *,
     delay: float = 0.0,
+    token: str | None = None,
+    token_file: str | Path | None = None,
 ) -> LivePublisher | None:
     """Construit le publisher depuis l'option CLI ou NAVIMAP_LIVE_MAP_URL."""
     url = live_url or os.environ.get(LIVE_URL_ENV)
     if not url or not url.strip():
         return None
-    return LivePublisher(url.strip(), delay=delay)
+    return LivePublisher(
+        url.strip(),
+        delay=delay,
+        token=resolve_live_token(token, token_file),
+    )
 
 
 def status_payload(phase: str, message: str, progress: float) -> dict[str, Any]:

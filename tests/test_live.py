@@ -15,6 +15,7 @@ from navimap_satellites.live import (
     layer_payload,
     make_publisher,
     reflectance_png_data_url,
+    resolve_live_token,
     status_payload,
 )
 
@@ -123,8 +124,25 @@ def test_live_publisher_posts_json_and_delays_between_events():
     assert request.full_url == "http://127.0.0.1:8765/api/events"
     assert request.method == "POST"
     assert request.headers["Content-type"] == "application/json"
+    assert "Authorization" not in request.headers
     assert json.loads(request.data) == status_payload("download", "L1C", 0.1)
     assert timeout == 2.0
+
+
+def test_live_publisher_sends_bearer_token():
+    requests = []
+
+    def opener(request, timeout):
+        requests.append(request)
+        return Response()
+
+    publisher = LivePublisher(
+        "http://127.0.0.1:8765",
+        token="  hub-secret  ",
+        opener=opener,
+    )
+    assert publisher.publish(status_payload("download", "L1C", 0.1))
+    assert requests[0].headers["Authorization"] == "Bearer hub-secret"
 
 
 def test_hub_failure_is_best_effort(tmp_path: Path):
@@ -161,18 +179,52 @@ def test_demo_publishes_layers_in_file_write_order(tmp_path: Path):
 
 def test_make_publisher_uses_environment(monkeypatch):
     monkeypatch.setenv("NAVIMAP_LIVE_MAP_URL", "http://localhost:9999")
+    monkeypatch.setenv("NAVIMAP_LIVE_TOKEN", "from-env")
     publisher = make_publisher(delay=0.2)
     assert publisher is not None
     assert publisher.url == "http://localhost:9999/api/events"
     assert publisher.delay == 0.2
+    assert publisher.token == "from-env"
+
+
+def test_resolve_live_token_prefers_cli_then_env_then_file(monkeypatch, tmp_path: Path):
+    token_path = tmp_path / ".live-token"
+    token_path.write_text("file-secret\n", encoding="utf-8")
+    monkeypatch.delenv("NAVIMAP_LIVE_TOKEN", raising=False)
+    monkeypatch.delenv("NAVIMAP_LIVE_TOKEN_FILE", raising=False)
+
+    assert resolve_live_token(token_file=token_path) == "file-secret"
+
+    monkeypatch.setenv("NAVIMAP_LIVE_TOKEN", "env-secret")
+    assert resolve_live_token(token_file=token_path) == "env-secret"
+    assert resolve_live_token("cli-secret", token_path) == "cli-secret"
+
+
+def test_make_publisher_reads_token_file(monkeypatch, tmp_path: Path):
+    token_path = tmp_path / "charts-token"
+    token_path.write_text("file-only\n", encoding="utf-8")
+    monkeypatch.delenv("NAVIMAP_LIVE_TOKEN", raising=False)
+    publisher = make_publisher("http://127.0.0.1:5173", token_file=token_path)
+    assert publisher is not None
+    assert publisher.token == "file-only"
+
+
+def test_resolve_live_token_reads_sibling_charts_file(monkeypatch, tmp_path: Path):
+    charts = tmp_path / "navimap-charts" / "client"
+    charts.mkdir(parents=True)
+    (charts / ".live-token").write_text("sibling-secret\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("NAVIMAP_LIVE_TOKEN", raising=False)
+    monkeypatch.delenv("NAVIMAP_LIVE_TOKEN_FILE", raising=False)
+    assert resolve_live_token() == "sibling-secret"
 
 
 def test_demo_cli_passes_live_options(monkeypatch, tmp_path: Path):
     publisher = Collector()
     received = {}
 
-    def fake_make_publisher(url, *, delay):
-        received.update(url=url, delay=delay)
+    def fake_make_publisher(url, *, delay, token=None, token_file=None):
+        received.update(url=url, delay=delay, token=token, token_file=token_file)
         return publisher
 
     monkeypatch.setattr("navimap_satellites.live.make_publisher", fake_make_publisher)
@@ -186,12 +238,49 @@ def test_demo_cli_passes_live_options(monkeypatch, tmp_path: Path):
                 "http://charts.local",
                 "--live-delay",
                 "0.4",
+                "--live-token",
+                "demo-token",
             ]
         )
         == 0
     )
-    assert received == {"url": "http://charts.local", "delay": 0.4}
+    assert received == {
+        "url": "http://charts.local",
+        "delay": 0.4,
+        "token": "demo-token",
+        "token_file": None,
+    }
     assert any(event["type"] == "layer" for event in publisher.events)
+
+
+def test_demo_cli_passes_live_token_file(monkeypatch, tmp_path: Path):
+    publisher = Collector()
+    received = {}
+    token_file = tmp_path / "charts.live-token"
+    token_file.write_text("ignored-by-mock\n", encoding="utf-8")
+
+    def fake_make_publisher(url, *, delay, token=None, token_file=None):
+        received.update(url=url, delay=delay, token=token, token_file=token_file)
+        return publisher
+
+    monkeypatch.setattr("navimap_satellites.live.make_publisher", fake_make_publisher)
+    assert (
+        main(
+            [
+                "demo",
+                "--out",
+                str(tmp_path / "out"),
+                "--live-url",
+                "http://127.0.0.1:5173",
+                "--live-token-file",
+                str(token_file),
+            ]
+        )
+        == 0
+    )
+    assert received["url"] == "http://127.0.0.1:5173"
+    assert received["token"] is None
+    assert received["token_file"] == token_file
 
 
 def test_process_publishes_download_acolite_and_correction_statuses(monkeypatch, tmp_path: Path):
@@ -210,7 +299,7 @@ def test_process_publishes_download_acolite_and_correction_statuses(monkeypatch,
 
     monkeypatch.setattr(
         "navimap_satellites.live.make_publisher",
-        lambda _url, *, delay: publisher,
+        lambda _url, *, delay, **_kwargs: publisher,
     )
     monkeypatch.setattr(
         "navimap_satellites.acquire.auth.fetch_cdse_session",
